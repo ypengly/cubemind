@@ -1,0 +1,133 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CubeMind</title>
+<meta name="claude:search" content="A playable 3D 3×3 Rubik’s Cube game with a solver-backed hint coach. Turn faces by tapping, buttons or keyboard, with undo, redo, timer, daily scramble, best times and beginner lessons.">
+<style>
+:root{--bg:#e9ebf3;--panel:#fff;--ink:#191c33;--mute:#5b607c;--line:#cfd3e4;--acc:#4a3fd1;--on:#fff;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#14162a;--panel:#1f2240;--ink:#eef0ff;--mute:#a4a9ca;--line:#383c66;--acc:#9d93ff;--on:#14162a;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#14162a;--panel:#1f2240;--ink:#eef0ff;--mute:#a4a9ca;--line:#383c66;--acc:#9d93ff;--on:#14162a;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 'Outfit',system-ui,sans-serif}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;max-width:1100px;margin:auto;padding:16px}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}}
+h1{margin:0;font-size:28px}h2{font-size:18px;margin:0 0 8px}
+section{background:var(--panel);border-radius:14px;padding:14px;margin-bottom:12px}
+button,select{font:inherit;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+button.go{background:var(--acc);color:var(--on);border-color:var(--acc)}button:disabled{opacity:.45}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;align-items:center}
+#view{height:min(56vh,480px);touch-action:none;cursor:grab}
+.moves{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+#stats{font-size:22px;font-variant-numeric:tabular-nums}p{margin:8px 0}small,#log{color:var(--mute)}#log{word-spacing:6px}
+</style>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600&display=swap" rel="stylesheet">
+<main>
+<div>
+ <div class="row"><h1>CubeMind</h1><select id="mode" aria-label="Mode"><option value="coach">AI Coach</option><option value="free">Free Play</option><option value="daily">Daily Challenge</option></select></div>
+ <div class="row" id="stats"></div>
+ <div id="view"></div>
+ <small>Drag to look around. Tap a sticker to turn that face. Keys U D L R F B (Shift reverses), Z undo, Y redo.</small>
+ <div class="moves row" id="pad"></div>
+ <div class="row"><button id="undo">Undo</button><button id="redo">Redo</button><button id="replay">Replay move</button><button id="restart">Restart</button><button id="new" class="go">New scramble</button></div>
+ <section><h2>Move history</h2><div id="log"></div></section>
+</div>
+<aside>
+ <section><h2>Hint assistant</h2>
+  <div class="row"><select id="level" aria-label="Hint level"><option>Beginner</option><option selected>Normal</option><option>Advanced</option><option>Full solution</option></select><button id="hint" class="go">Get hint</button></div>
+  <p id="say">Make your own moves. Ask when you want a nudge.</p><button id="preview" hidden>Preview move</button></section>
+ <section><h2>Progress</h2><div id="prog"></div></section>
+ <section><h2>Statistics</h2><div id="hist"></div></section>
+ <section><h2>Learn</h2>
+  <details><summary>Notation</summary><p>U up, D down, R right, L left, F front, B back. A letter alone is a clockwise quarter turn seen from that face. ’ means counterclockwise, 2 means a half turn.</p></details>
+  <details><summary>White cross</summary><p>Hold white on top. Bring each white edge home so its side colour matches that side’s centre.</p></details>
+  <details><summary>White corners</summary><p>Park a corner under its slot, then repeat R’ D’ R D (front-right slot) until it sits correctly.</p></details>
+  <details><summary>Middle layer</summary><p>Flip the cube so yellow is up. Send a top edge right with U R U’ R’ U’ F’ U F.</p></details>
+  <details><summary>Yellow cross and last layer</summary><p>With yellow up, F R U R’ U’ F’ builds the cross. R U R’ U R U2 R’ orients corners. Then place the corners and last edges.</p></details>
+  <details><summary>Common mistakes</summary><p>Turning the whole cube mid-algorithm, and reading a back-face turn from the front. Keep your grip fixed.</p></details></section>
+</aside>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cubejs@1.3.2/lib/cube.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cubejs@1.3.2/lib/solve.js"></script>
+<script>
+const $=id=>document.getElementById(id),FACES='URFDLB',SUF=['','','2','’'];
+const COL={U:0xffffff,R:0xd92b3a,F:0x16a05d,D:0xffd21f,L:0xff7a1a,B:0x1d62d1};
+const NAME={U:'white (top)',R:'red (right)',F:'green (front)',D:'yellow (bottom)',L:'orange (left)',B:'blue (back)'};
+const AX={U:['y',1],D:['y',-1],R:['x',1],L:['x',-1],F:['z',1],B:['z',-1]};
+const POS=[(r,c)=>[c-1,1,r-1],(r,c)=>[1,1-r,1-c],(r,c)=>[c-1,1-r,1],(r,c)=>[c-1,-1,1-r],(r,c)=>[-1,1-r,c-1],(r,c)=>[1-c,1-r,-1]];
+const inv=m=>m.length<2?m+"'":m[1]=="'"?m[0]:m;
+const show=m=>m.replace("'",'’');
+const turns=m=>m[1]=='2'?2:m[1]=="'"?3:1;
+
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(36,1,.1,50),root=new THREE.Group(),gl=new THREE.WebGLRenderer({antialias:true,alpha:true});
+cam.position.z=10;scene.add(root,new THREE.AmbientLight(0xffffff,.72));
+const sun=new THREE.DirectionalLight(0xffffff,.4);sun.position.set(3,5,6);scene.add(sun);
+root.rotation.set(.5,-.65,0);gl.setPixelRatio(Math.min(devicePixelRatio,2));$('view').appendChild(gl.domElement);
+const cubies={},stickers=[],body=new THREE.BoxGeometry(.97,.97,.97),black=new THREE.MeshLambertMaterial({color:0x0c0c12});
+for(let x=-1;x<2;x++)for(let y=-1;y<2;y++)for(let z=-1;z<2;z++){const g=new THREE.Group();g.position.set(x,y,z);g.add(new THREE.Mesh(body,black));root.add(g);cubies[[x,y,z]]=g}
+POS.forEach((f,i)=>{for(let n=0;n<9;n++){const p=f(n/3|0,n%3),[a,s]=AX[FACES[i]],m=new THREE.Mesh(new THREE.PlaneGeometry(.84,.84),new THREE.MeshLambertMaterial());
+ const nv=new THREE.Vector3();nv[a]=s;m.position.copy(nv).multiplyScalar(.49);m.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),nv);m.userData.face=FACES[i];cubies[p].add(m);stickers.push(m)}});
+const resize=()=>{const w=$('view').clientWidth,h=$('view').clientHeight;gl.setSize(w,h);cam.aspect=w/h;cam.position.z=w<h?10*h/w:10;cam.updateProjectionMatrix()};
+addEventListener('resize',resize);resize();
+
+let cube,start,hist,future,plan,hintMove,count,t0,time,done,helped,chain=Promise.resolve();
+const paint=()=>{const s=cube.asString();stickers.forEach((m,i)=>m.material.color.setHex(COL[s[i]]))};
+function animate(m){return new Promise(res=>{const [a,s]=AX[m[0]],n=turns(m),ang=-s*Math.PI/2*(n==3?-1:n),piv=new THREE.Group(),layer=Object.values(cubies).filter(g=>Math.round(g.position[a])==s);
+ root.add(piv);layer.forEach(g=>piv.add(g));let b;const step=now=>{b=b||now;const k=Math.min(1,(now-b)/(matchMedia('(prefers-reduced-motion:reduce)').matches?1:200));piv.rotation[a]=ang*k*k*(3-2*k);
+ if(k<1)return requestAnimationFrame(step);layer.forEach(g=>root.add(g));root.remove(piv);res()};requestAnimationFrame(step)})}
+const queue=f=>chain=chain.then(f).catch(console.error);
+function turn(m,kind){queue(async()=>{if(done&&!kind)return;await animate(m);cube.move(m);paint();count++;t0=t0||Date.now();
+ if(kind=='undo')future.push(inv(hist.pop()));else{hist.push(m);if(!kind)future=[]}
+ plan=null;hintMove=null;$('preview').hidden=true;$('say').textContent='Cube changed. Ask again for a fresh hint.';check();ui()})}
+const undo=()=>{if(hist.length&&!done)turn(inv(hist[hist.length-1]),'undo')};
+const redo=()=>{if(future.length)turn(future.pop(),'redo')};
+
+function stages(c){const j=c.toJSON(),s=c.asString(),ok=(p,o,l)=>l.filter(i=>j[p][i]==i&&!j[o][i]).length;
+ return[['White cross',ok('ep','eo',[0,1,2,3]),4],['White corners',ok('cp','co',[0,1,2,3]),4],['Middle layer',ok('ep','eo',[8,9,10,11]),4],['Yellow cross facing down',[28,30,32,34].filter(i=>s[i]=='D').length,4],['Whole cube, stickers in place',[...s].filter((x,i)=>x==FACES[i/9|0]).length,54]]}
+const store=(v)=>{try{if(v)localStorage.cubemind=JSON.stringify(v);return JSON.parse(localStorage.cubemind||'[]')}catch(e){return v||[]}};
+let games=store();
+function check(){if(!cube.isSolved()||done)return;done=true;time=Date.now()-t0;games=store([{ms:time,moves:count,helped,mode:$('mode').value,d:new Date().toLocaleDateString()},...games].slice(0,30));$('say').textContent='Solved. '+fmt(time)+' in '+count+' moves.'}
+const fmt=ms=>(ms/60000|0)+':'+String((ms/1000|0)%60).padStart(2,'0');
+const clock=()=>$('stats').textContent=fmt(done?time:t0?Date.now()-t0:0)+'   |   '+count+' moves';
+function ui(){clock();$('log').textContent=hist.map(show).join(' ')||'No moves yet.';
+ $('prog').innerHTML=stages(cube).map(([n,a,b])=>`<div>${n}: ${a} of ${b}</div><progress value="${a}" max="${b}"></progress>`).join('');
+ const best=games.filter(g=>!g.helped).sort((a,b)=>a.ms-b.ms)[0];
+ $('hist').innerHTML='<p>Best unassisted: '+(best?fmt(best.ms):'none yet')+'</p>'+games.slice(0,5).map(g=>`<div>${g.d}: ${fmt(g.ms)}, ${g.moves} moves${g.helped?', with hints':''}</div>`).join('');
+ $('hint').disabled=$('mode').value=='free'||done;$('undo').disabled=!hist.length||done;$('redo').disabled=!future.length}
+function load(moves){queue(()=>{start=moves;cube=new Cube();cube.move(moves.join(' '));hist=[];future=[];count=0;t0=0;done=helped=false;plan=hintMove=null;paint();ui();$('preview').hidden=true;$('say').textContent='Make your own moves. Ask when you want a nudge.'})}
+function scramble(){let seed=$('mode').value=='daily'?+new Date().toLocaleDateString('en-CA').replace(/-/g,''):0;
+ const rnd=()=>seed?(seed=seed*16807%2147483647)/2147483647:Math.random(),out=[];let last;
+ while(out.length<22){const f=FACES[rnd()*6|0];if(f==last)continue;last=f;out.push(f+['',"'",'2'][rnd()*3|0])}load(out)}
+
+let ready=false;
+function hint(){$('say').textContent=ready?'Thinking…':'Preparing the solver. The first hint takes a few seconds…';
+ setTimeout(()=>queue(()=>{if(done)return;if(!ready){Cube.initSolver();ready=true}
+ plan=cube.solve().trim().split(/\s+/);const test=cube.clone();test.move(plan.join(' '));
+ if(!test.isSolved()){$('say').textContent='The solver could not verify a route. Try again.';return}
+ helped=true;const l=$('level').value,m=plan[0],how=['','clockwise','a half turn','counterclockwise'][turns(m)];hintMove=l=='Beginner'?null:m;
+ const after=cube.clone();after.move(m);const gain=stages(after).filter((x,i)=>x[1]>stages(cube)[i][1]).map(x=>x[0].toLowerCase());
+ const why=gain.length?'It directly improves your '+gain.join(' and ')+'.':'It is a setup turn: it moves pieces into position for later turns.';
+ $('say').textContent=l=='Beginner'?'Look at the glowing face, the '+NAME[m[0]]+' one. Which way would you turn it?'
+ :l=='Normal'?`Turn the ${NAME[m[0]]} face ${how} (${show(m)}). It starts a verified ${plan.length}-turn route to solved. ${why}`
+ :l=='Advanced'?`Try ${plan.slice(0,4).map(show).join(' ')}. This is a computer route (two-phase method): first restrict the pieces, then finish. It may undo progress briefly, unlike the layer-by-layer method. ${plan.length} turns remain.`
+ :`Full solution (${plan.length} turns): ${plan.map(show).join(' ')}`;
+ glow=m[0];$('preview').hidden=!hintMove}),30)}
+let glow=null;
+function preview(m){queue(async()=>{await animate(m);await new Promise(r=>setTimeout(r,350));await animate(inv(m))})}
+
+FACES.split('').forEach(f=>['',"'"].forEach(s=>{const b=document.createElement('button');b.textContent=show(f+s);b.onclick=()=>{glow=null;turn(f+s)};b.style.order=s?1:0;$('pad').appendChild(b)}));
+$('undo').onclick=undo;$('redo').onclick=redo;$('hint').onclick=hint;
+$('preview').onclick=()=>hintMove&&preview(hintMove);
+$('replay').onclick=()=>queue(async()=>{const m=hist[hist.length-1];if(!m)return;cube.move(inv(m));paint();await animate(m);cube.move(m);paint()});
+$('restart').onclick=()=>{glow=null;load(start)};$('new').onclick=$('mode').onchange=()=>{glow=null;scramble()};
+addEventListener('keydown',e=>{const k=e.key.toUpperCase();if(e.ctrlKey&&k!='Z'&&k!='Y'||e.metaKey||e.target.tagName=='SELECT')return;
+ if(FACES.includes(k)){glow=null;turn(e.shiftKey?k+"'":k)}else if(k=='Z')undo();else if(k=='Y')redo()});
+let down,moved;const el=gl.domElement,ray=new THREE.Raycaster();
+el.onpointerdown=e=>{down=[e.clientX,e.clientY];moved=0;el.setPointerCapture(e.pointerId)};
+el.onpointermove=e=>{if(!down)return;const dx=e.clientX-down[0],dy=e.clientY-down[1];moved+=Math.abs(dx)+Math.abs(dy);down=[e.clientX,e.clientY];root.rotation.y+=dx*.01;root.rotation.x=Math.max(-1.4,Math.min(1.4,root.rotation.x+dy*.01))};
+el.onpointerup=e=>{down=null;if(moved>6)return;const r=el.getBoundingClientRect();ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:1-(e.clientY-r.top)/r.height*2},cam);
+ const h=ray.intersectObjects(root.children,true)[0];if(h&&h.object.userData.face){glow=null;turn(h.object.userData.face+(e.shiftKey?"'":''))}};
+el.onpointercancel=()=>down=null;
+(function frame(t){const pulse=.25+.2*Math.sin(t/200);stickers.forEach(m=>{const g=m.parent,on=glow&&Math.round(g.position[AX[glow][0]])==AX[glow][1];m.material.emissive.setScalar(on?pulse:0)});gl.render(scene,cam);requestAnimationFrame(frame)})(0);
+setInterval(()=>{if(t0&&!done)clock()},500);
+scramble();
+</script>
